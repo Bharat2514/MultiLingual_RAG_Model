@@ -68,7 +68,9 @@ def check_gemini() -> int:
         return 1
 
     # Same API version as the app's provider, so this check matches production.
-    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(api_version="v1beta"))
+    client = genai.Client(
+        api_key=api_key, http_options=types.HttpOptions(api_version="v1beta")
+    )
 
     info("Listing models your key can reach...")
     try:
@@ -86,7 +88,9 @@ def check_gemini() -> int:
         return 1
 
     ok(f"{len(available)} generation models available")
-    preferred = [m for m in available if m.startswith("gemini-") and "embedding" not in m]
+    preferred = [
+        m for m in available if m.startswith("gemini-") and "embedding" not in m
+    ]
     for name in sorted(preferred)[:12]:
         print(f"    {DIM}{name}{RESET}")
 
@@ -143,7 +147,9 @@ def check_gemini() -> int:
             )
             text = (response.text or "").strip().replace("\n", " ")
             if not text:
-                warn(f"{label} round-trip returned no text (finish={response.candidates})")
+                warn(
+                    f"{label} round-trip returned no text (finish={response.candidates})"
+                )
                 continue
             ok(f"{label} round-trip: {text[:110]}")
         except Exception as exc:  # noqa: BLE001
@@ -226,7 +232,11 @@ def main() -> int:
         warn("Ollama is local; this script checks hosted providers only.")
         return 0
 
-    checks = {"gemini": check_gemini, "anthropic": check_anthropic, "openai": check_openai}
+    checks = {
+        "gemini": check_gemini,
+        "anthropic": check_anthropic,
+        "openai": check_openai,
+    }
     code = checks[provider]()
     print()
     if code == 0:

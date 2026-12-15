@@ -37,19 +37,20 @@ Quality is measured, not asserted: see [Evaluation](#evaluation).
                 ┌──────────────────── QUERY (sync, streamed) ───────────────┐
  Query (hi/en/hinglish) → script detect → Hinglish normalize → embed →
    hybrid top-K (dense + sparse, RRF) → cross-encoder rerank → top-N →
-   grounded prompt → Claude (streaming) → answer + citations → UI
+   grounded prompt → LLM (streaming) → answer + citations → UI
                 └───────────────────────────────────────────────────────────┘
 ```
 
 | Layer | Choice |
 |---|---|
 | Backend | FastAPI (Python 3.11+), async SQLAlchemy 2 |
+| Auth | Email + password accounts (argon2id), JWT in an httpOnly cookie |
 | Ingestion worker | Celery + Redis |
 | Parsing / OCR | PyMuPDF, python-docx, Tesseract (`hin`, `eng`), OpenCV |
 | Embeddings | `BAAI/bge-m3` — dense + learned sparse from one pass, run directly on `transformers` |
 | Reranker | `BAAI/bge-reranker-v2-m3` cross-encoder |
 | Vector DB | Qdrant (named vectors: `dense` + `sparse`, payload-filtered) |
-| LLM | **Gemini** (`gemini-3-flash-preview`) or Claude — one swappable provider interface (PRD §8.3) |
+| LLM | **Gemini** (`gemini-3-flash-preview`), Claude, OpenAI (`gpt-4.1-mini`) or a local Ollama model — one swappable provider interface (PRD §8.3) |
 | Metadata | PostgreSQL 16 |
 | Frontend | Next.js 16 (App Router) + Tailwind v4, hand-rolled shadcn-style primitives |
 | Eval | RAGAS + custom retrieval metrics |
@@ -63,14 +64,16 @@ Every model, store, and provider sits behind an interface and is config-driven
 ## Quick start
 
 **Prerequisites:** Docker, Python 3.11+, Node 20+, and one LLM key —
-a [Gemini key](https://aistudio.google.com/apikey) (default) or an Anthropic key.
+a [Gemini key](https://aistudio.google.com/apikey) (default), an Anthropic key, or an
+OpenAI key.
 
 ```bash
 git clone <repo> && cd multilingual-rag
 
 make setup-mac      # macOS only: Tesseract + Hindi traineddata + fonts
 make setup          # venv, Python deps, .env from template
-$EDITOR .env        # set GOOGLE_API_KEY  (or ANTHROPIC_API_KEY + LLM__PROVIDER=anthropic)
+$EDITOR .env        # set GOOGLE_API_KEY  (or ANTHROPIC_API_KEY + LLM__PROVIDER=anthropic,
+                    #  or OPENAI_API_KEY + LLM__PROVIDER=openai)
 
 make check-llm         # verifies the key and probes Hindi + Hinglish output
 make install-ml        # torch + transformers (the retrieval models)
@@ -82,6 +85,9 @@ make worker            # ingestion worker (separate terminal)
 make web-install       # frontend dependencies
 make web               # UI on http://localhost:3000
 ```
+
+Open the UI and **sign up** — every document and question belongs to an
+account, so the app sends you to `/login` until you have one.
 
 Embeddings and reranking are **local** `bge-m3` models — the LLM key is used
 only for answer generation, so the provider choice does not affect retrieval
@@ -122,7 +128,8 @@ make lint           # ruff + mypy
 | `make lint` / `make fmt` | check / auto-fix |
 | `make web` / `make web-install` | run / install the frontend |
 | `make web-build` / `make web-lint` | production build / lint + typecheck |
-| `make check-llm` | verify the LLM key, list reachable models, probe Hindi + Hinglish |
+| `make check-llm` | verify the LLM key (Gemini, Anthropic or OpenAI), list reachable models, probe Hindi + Hinglish |
+| `make eval-full` / `make eval-full-resume` | full evaluation run / continue an interrupted one from its checkpoints |
 | `make health` | pretty-printed readiness probe |
 | `make clean` | stop containers **and delete all volumes** |
 
@@ -139,12 +146,28 @@ EMBEDDING__DEVICE=mps        # auto | mps | cuda | cpu
 RETRIEVAL__TOP_K=20          # hybrid candidates before rerank
 RETRIEVAL__TOP_N=5           # chunks passed to the LLM
 OCR__MIN_CHARS_PER_PAGE=50   # below this, a page is routed to OCR
-LLM__PROVIDER=gemini         # gemini | anthropic | mock
+LLM__PROVIDER=gemini         # gemini | anthropic | openai | ollama | mock
 LLM__MODEL=                  # blank = provider default
 ```
 
 Switching LLM vendor is a two-line change — set `LLM__PROVIDER` and the matching
-key. Nothing else in the pipeline moves.
+key (`GOOGLE_API_KEY`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`). Nothing else in
+the pipeline moves.
+
+### Accounts
+
+```bash
+APP__SESSION_SECRET=...            # signs login tokens — set a random value
+AUTH__TOKEN_TTL_HOURS=24           # how long a login lasts
+AUTH__MAX_FAILED_LOGINS=10         # per email+IP, per 15 minutes, then 429
+AUTH__COOKIE_SECURE=               # blank = on in production (HTTPS only)
+AUTH__COOKIE_DOMAIN=               # only if UI and API are on different subdomains
+```
+
+In production the API **refuses to start** unless `APP__SESSION_SECRET` is a
+random value of at least 32 characters — with the public default, anyone could
+sign a login token for any user. Generate one with
+`python -c 'import secrets; print(secrets.token_urlsafe(48))'`.
 
 ### Gemini quota note
 
@@ -175,8 +198,12 @@ envelope:
 | Method | Path | Purpose | Status |
 |---|---|---|---|
 | `GET` | `/health`, `/health/ready` | Liveness / dependency readiness | ✅ |
+| `POST` | `/auth/signup`, `/auth/login`, `/auth/logout` | Create an account / log in / log out (sets or clears the login cookie) | ✅ |
+| `GET` | `/auth/me` | The logged-in user and their workspaces | ✅ |
+| `POST` | `/auth/workspaces` | Create an empty workspace | ✅ |
+| `POST` | `/auth/workspaces/claim` | Adopt a workspace created before accounts existed | ✅ |
 | `POST` | `/documents` | Upload one or more files (partial success per file) | ✅ |
-| `GET` | `/documents` | List documents in this session | ✅ |
+| `GET` | `/documents` | List documents in this workspace | ✅ |
 | `GET` | `/documents/{id}` | Ingestion status with per-stage progress | ✅ |
 | `DELETE` | `/documents/{id}` | Delete document, file, chunks, and vectors | ✅ |
 | `POST` | `/search` | Retrieval only — for eval metrics and ablations | ✅ |
@@ -198,10 +225,17 @@ envelope:
 | `GET` | `/documents/{id}/security` | Planted-instruction / hidden-text scan | ✅ |
 | `GET` | `/documents/{id}/pages/{n}/image`, `/highlights` | Rendered page + where a cited passage sits on it | ✅ |
 
-Every request is scoped by an `X-Session-ID` header. That scope is applied
-**inside the database query**, not as a check afterwards, so a forgotten filter
-cannot leak another session's documents. A cross-session request returns `404`,
-never `403` — existence itself is not disclosed.
+Every endpoint except health, auth, and opening a shared answer requires a
+login: the token comes from the httpOnly `polydoc_auth` cookie, or an
+`Authorization: Bearer` header for API clients. Each account owns one or more
+**workspaces**. The client picks one with the `X-Session-ID` header, but the
+server only accepts it if that workspace belongs to the logged-in user; without
+the header, the user's most recently used workspace is used.
+
+That scope is applied **inside the database query**, not as a check afterwards,
+so a forgotten filter cannot leak another workspace's documents. A request for
+another account's workspace or document returns `404`, never `403` — existence
+itself is not disclosed.
 
 Interactive docs at `/docs`; Prometheus metrics at `/metrics`.
 
@@ -227,6 +261,13 @@ Hinglish normalization, chunk-size sweep, and an embedding-model A/B.
 
 Current measured numbers, and what they do and don't show, are in
 [`docs/EVALUATION.md`](docs/EVALUATION.md).
+
+A full run (`make eval-full`) takes well over an hour, so every finished
+retrieval arm and generated answer is checkpointed to `eval/.cache/checkpoints/`.
+If a run is interrupted, `make eval-full-resume` (`run_eval.py --resume`) picks up
+where it stopped. Checkpoints are keyed by the corpus, questions, models and
+settings, so a resume never mixes in results from a different configuration —
+but not by code, so after changing the pipeline run without `--resume`.
 
 ---
 
@@ -479,18 +520,23 @@ A two-column workspace: documents on the left, conversation on the right.
 - **Empty and error states** (FR-30) — distinct copy for "no documents yet",
   "upload one to begin asking", API-unreachable, and per-file rejection.
 
-Session identity lives in `localStorage` and is sent as `X-Session-ID` on every
-call. "New workspace" mints a fresh key, which is genuinely empty because the
-backend filters on it inside the query.
+- **Accounts and workspaces** — sign up or log in at `/signup` / `/login`; the
+  login is an httpOnly cookie that page scripts cannot read. The header's
+  workspace switcher lists your workspaces with their document counts, and
+  "New workspace" creates one that is genuinely empty, because the backend
+  filters on it inside the query. Documents uploaded before accounts existed
+  are claimed automatically by the first account to log in from that browser.
 
 ## Project layout
 
 ```
 backend/
   app/
-    core/         config, logging, errors, request context, device selection
+    core/         config, logging, errors, request context, device selection,
+                  password hashing + JWT
     db/           SQLAlchemy models, sessions, bootstrap
-    api/v1/       routers
+    api/v1/       routers (incl. auth: signup, login, workspaces)
+    services/     accounts + workspace ownership, documents, answers
     ingestion/    parsing, OCR, cleaning, chunking      (Batch 2)
     retrieval/    embeddings, vector store, rerank      (Batch 3)
     generation/   prompt contract, LLM providers, follow-up rewriting, answer cache
@@ -499,10 +545,12 @@ backend/
     workers/      Celery app and tasks                  (Batch 2)
   tests/
 frontend/
-  src/app/        layout, page shell, theme tokens
-  src/components/ document panel, chat panel, answer + citations
-  src/lib/        typed API client, SSE reader, session/theme stores
-eval/             gold set, harness, ablations          (Batch 6)
+  src/app/        layout, page shell, login/signup, theme tokens
+  src/components/ document panel, chat panel, answer + citations,
+                  auth form, workspace switcher
+  src/lib/        typed API client, SSE reader, auth/theme stores
+eval/             gold set, harness, ablations, checkpoints (Batch 6)
+scripts/          LLM key check, model download, macOS setup
 docs/PRD.md       product requirements
 ```
 
@@ -510,8 +558,10 @@ docs/PRD.md       product requirements
 
 ## Security & privacy
 
-Documents are scoped per session/user and that filter is enforced at the
-retrieval layer, not just the API surface (isolation tests ship in Batch 3).
+Documents are scoped per workspace, every workspace belongs to one account,
+and that filter is enforced at the retrieval layer, not just the API surface.
+Passwords are stored as argon2id hashes; login tokens are signed JWTs in an
+httpOnly cookie; repeated failed logins from one email+IP are rate-limited.
 Secrets come from the environment only. Hard delete removes the file, its rows,
 and its vectors. Aligned with India DPDP Act principles; see §16 of the PRD.
 
