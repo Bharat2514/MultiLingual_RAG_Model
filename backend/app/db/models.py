@@ -87,6 +87,23 @@ class User(Base, TimestampMixin):
     )
 
 
+class UserCredential(Base, TimestampMixin):
+    """A user's password hash, kept apart from the profile row.
+
+    A separate table rather than a column on `users`: development databases
+    are built with `create_all`, which adds tables but never alters them.
+    """
+
+    __tablename__ = "user_credentials"
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.user_id", ondelete="CASCADE"), primary_key=True
+    )
+    #: argon2id, self-describing (algorithm, parameters and salt included).
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class Session(Base, TimestampMixin):
     """A scoping boundary for uploads and retrieval (FR-19, NFR-6)."""
 

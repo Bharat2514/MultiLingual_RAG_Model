@@ -68,9 +68,7 @@ def check_gemini() -> int:
         return 1
 
     # Same API version as the app's provider, so this check matches production.
-    client = genai.Client(
-        api_key=api_key, http_options=types.HttpOptions(api_version="v1beta")
-    )
+    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(api_version="v1beta"))
 
     info("Listing models your key can reach...")
     try:
@@ -88,9 +86,7 @@ def check_gemini() -> int:
         return 1
 
     ok(f"{len(available)} generation models available")
-    preferred = [
-        m for m in available if m.startswith("gemini-") and "embedding" not in m
-    ]
+    preferred = [m for m in available if m.startswith("gemini-") and "embedding" not in m]
     for name in sorted(preferred)[:12]:
         print(f"    {DIM}{name}{RESET}")
 
@@ -147,9 +143,7 @@ def check_gemini() -> int:
             )
             text = (response.text or "").strip().replace("\n", " ")
             if not text:
-                warn(
-                    f"{label} round-trip returned no text (finish={response.candidates})"
-                )
+                warn(f"{label} round-trip returned no text (finish={response.candidates})")
                 continue
             ok(f"{label} round-trip: {text[:110]}")
         except Exception as exc:  # noqa: BLE001
@@ -182,6 +176,41 @@ def check_anthropic() -> int:
     return 0
 
 
+def check_openai() -> int:
+    import openai
+
+    if not settings.openai_api_key:
+        fail("OPENAI_API_KEY is empty in .env")
+        return 1
+
+    client = openai.OpenAI(api_key=settings.openai_api_key)
+    model = settings.llm.resolved_model
+    try:
+        available = sorted(m.id for m in client.models.list())
+        chat = [m for m in available if m.startswith(("gpt-", "o1", "o3", "o4"))]
+        ok(f"Key accepted — {len(chat)} chat-capable models reachable")
+        print(f"  {DIM}{', '.join(chat[:25])}{RESET}")
+        if model not in available:
+            warn(f"{model} is not in the list above; set LLM__MODEL to one that is.")
+    except Exception as exc:  # noqa: BLE001
+        fail(f"Could not list models: {type(exc).__name__}: {exc}")
+        return 1
+
+    for label, prompt in PROBES:
+        try:
+            completion = client.chat.completions.create(
+                model=model,
+                max_completion_tokens=200,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            text = completion.choices[0].message.content or ""
+            ok(f"{label} round-trip: {text.strip()[:110]}")
+        except Exception as exc:  # noqa: BLE001
+            fail(f"{label} round-trip failed: {type(exc).__name__}: {exc}")
+            return 1
+    return 0
+
+
 def main() -> int:
     provider = settings.llm.provider
     print(f"\n{BLUE}PolyDoc — LLM connectivity check{RESET}")
@@ -193,7 +222,12 @@ def main() -> int:
         ok("Mock provider selected — nothing to verify.")
         return 0
 
-    code = check_gemini() if provider == "gemini" else check_anthropic()
+    if provider == "ollama":
+        warn("Ollama is local; this script checks hosted providers only.")
+        return 0
+
+    checks = {"gemini": check_gemini, "anthropic": check_anthropic, "openai": check_openai}
+    code = checks[provider]()
     print()
     if code == 0:
         ok("LLM provider is ready.")

@@ -128,12 +128,15 @@ class TestSessionIsolation:
         owner = await client.get(f"/api/v1/documents/{doc_id}", headers={"X-Session-ID": SESSION_A})
         assert owner.status_code == 200
 
-    async def test_missing_session_header_gets_a_fresh_scope(self, client):
+    async def test_missing_session_header_uses_the_users_latest_workspace(self, client):
+        # With accounts, the workspace no longer lives only in the browser: a
+        # request without the header lands in the user's most recent one, so
+        # the same documents appear after logging in on another device.
         await _upload(client, SESSION_A)
 
         listing = (await client.get("/api/v1/documents")).json()
 
-        assert listing["total"] == 0
+        assert listing["total"] == 1
 
 
 class TestDelete:

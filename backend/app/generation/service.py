@@ -62,6 +62,10 @@ def get_provider() -> LLMProvider:
             from app.generation.providers.anthropic_provider import AnthropicProvider
 
             _provider = AnthropicProvider()
+        elif choice == "openai":
+            from app.generation.providers.openai_provider import OpenAIProvider
+
+            _provider = OpenAIProvider()
         elif choice == "ollama":
             from app.generation.providers.ollama import OllamaProvider
 

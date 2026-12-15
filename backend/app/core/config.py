@@ -33,6 +33,9 @@ def anchor_path(value: Path | str) -> Path:
     return path if path.is_absolute() else (REPO_ROOT / path).resolve()
 
 
+DEFAULT_DEV_SECRET = "dev-only-insecure-secret"
+
+
 class AppSettings(BaseModel):
     env: Environment = "development"
     debug: bool = True
@@ -40,11 +43,32 @@ class AppSettings(BaseModel):
     version: str = "1.0.0"
     api_prefix: str = "/api/v1"
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
-    session_secret: str = "dev-only-insecure-secret"
+    session_secret: str = DEFAULT_DEV_SECRET
 
     @property
     def is_production(self) -> bool:
         return self.env == "production"
+
+
+class AuthSettings(BaseModel):
+    """Sign-up / login. Tokens are JWTs signed with ``APP__SESSION_SECRET``.
+
+    The token travels in an httpOnly cookie so page scripts can never read it.
+    """
+
+    cookie_name: str = "polydoc_auth"
+    token_ttl_hours: int = 24
+    #: Send the cookie over HTTPS only. Defaults on in production; local dev
+    #: runs on plain http://localhost, where a Secure cookie would be dropped.
+    cookie_secure: bool | None = None
+    cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    #: Optional cookie domain, e.g. ".example.com" when the UI and API sit on
+    #: different subdomains. Unset means "the API's own host".
+    cookie_domain: str | None = None
+    password_min_length: int = 8
+    #: Failed logins allowed per email+IP within the window before a 429.
+    max_failed_logins: int = 10
+    failed_login_window_seconds: int = 900
 
 
 class StorageSettings(BaseModel):
@@ -208,7 +232,7 @@ class OCRSettings(BaseModel):
     max_workers: int = 4
 
 
-LLMProvider = Literal["gemini", "anthropic", "ollama", "mock"]
+LLMProvider = Literal["gemini", "anthropic", "openai", "ollama", "mock"]
 
 # Fallback model per provider, used when LLM__MODEL is left unset.
 #
@@ -220,6 +244,7 @@ LLMProvider = Literal["gemini", "anthropic", "ollama", "mock"]
 DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini-3-flash-preview",
     "anthropic": "claude-opus-5",
+    "openai": "gpt-4.1-mini",
     "ollama": "qwen2.5:7b-instruct",
     "mock": "mock-echo",
 }
@@ -241,6 +266,7 @@ GEMINI_FALLBACK_ORDER: tuple[str, ...] = (
 PROVIDER_KEY_ENV: dict[str, str] = {
     "gemini": "GOOGLE_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
     # A local model needs no credential — that is the point of offline mode.
     "ollama": "",
     "mock": "",
@@ -347,6 +373,7 @@ class Settings(BaseSettings):
     )
 
     app: AppSettings = Field(default_factory=AppSettings)
+    auth: AuthSettings = Field(default_factory=AuthSettings)
     storage: StorageSettings = Field(default_factory=StorageSettings)
     limits: LimitSettings = Field(default_factory=LimitSettings)
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
@@ -367,6 +394,7 @@ class Settings(BaseSettings):
     # settings agree on one source of truth.
     google_api_key: str | None = None
     anthropic_api_key: str | None = None
+    openai_api_key: str | None = None
 
     @property
     def llm_api_key(self) -> str | None:
@@ -374,6 +402,7 @@ class Settings(BaseSettings):
         return {
             "gemini": self.google_api_key,
             "anthropic": self.anthropic_api_key,
+            "openai": self.openai_api_key,
         }.get(self.llm.provider)
 
 

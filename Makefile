@@ -166,6 +166,12 @@ eval-full: ## Ablations + end-to-end generation + LLM judge (needs a billed LLM 
 		--out eval/results/latest.json \
 		--markdown eval/results/tables.md
 
+.PHONY: eval-full-resume
+eval-full-resume: ## Continue an interrupted eval-full from its checkpoints
+	@$(PY) eval/run_eval.py --generation --judge --resume \
+		--out eval/results/latest.json \
+		--markdown eval/results/tables.md
+
 .PHONY: eval-quick
 eval-quick: ## Retrieval on a 30-question stratified subset (~1 min)
 	@$(PY) eval/run_eval.py --limit 30 --arms dense hybrid_rerank \

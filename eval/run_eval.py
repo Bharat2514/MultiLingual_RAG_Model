@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from harness import RESULTS_DIR
 from harness.arms import SHIPPED_ARM, resolve
+from harness.checkpoint import Checkpoint, config_key
 from harness.corpus import load_corpus
 from harness.generation_eval import GenerationReport, run_generation
 from harness.goldset import QueryKind, QueryLang, load_goldset, validate
@@ -61,6 +62,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--sweep",
         action="store_true",
         help="Chunk size/overlap sweep (re-indexes per arm).",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Reuse arms and answers checkpointed by an interrupted run with the "
+        "same configuration, and only do the remaining work.",
     )
     parser.add_argument(
         "--force-index", action="store_true", help="Rebuild the vector index."
@@ -312,16 +319,37 @@ async def run(args: argparse.Namespace) -> int:
 
     top_k = top_k or settings.retrieval.top_k
 
+    # Everything that changes the retrieval numbers; see harness/checkpoint.py.
+    retrieval_config = {
+        "corpus": corpus.fingerprint,
+        "questions": [(q.id, q.query) for q in gold],
+        "embedder": embedder.name,
+        "reranker": reranker.name,
+        "top_k": top_k,
+        "retrieval": settings.retrieval.model_dump(),
+    }
+    retrieval_ckpt = Checkpoint("retrieval", config_key(retrieval_config))
+    if args.resume:
+        print(f"resume  : checkpoints in {retrieval_ckpt.directory.parent}\n")
+
     results: list[ArmResult] = []
     for arm in arms:
         arm_started = time.time()
         print(f"  {arm.label:38s} ", end="", flush=True)
-        result = await run_arm(arm, gold, corpus, backends, top_k=top_k)
+        cached = retrieval_ckpt.load_arm(arm.id) if args.resume else None
+        if cached is not None:
+            result = ArmResult(arm, cached)
+        else:
+            result = await run_arm(arm, gold, corpus, backends, top_k=top_k)
+            retrieval_ckpt.save_arm(arm.id, result.scores)
         results.append(result)
         s = result.summary
-        print(
-            f"Hit@5 {s.hit_at_5:.3f}   MRR {s.mrr:.3f}   ({time.time() - arm_started:.0f}s)"
+        took = (
+            "from checkpoint"
+            if cached is not None
+            else f"{time.time() - arm_started:.0f}s"
         )
+        print(f"Hit@5 {s.hit_at_5:.3f}   MRR {s.mrr:.3f}   ({took})")
 
     print("\n" + render_ablations(results) + "\n")
 
@@ -366,9 +394,27 @@ async def run(args: argparse.Namespace) -> int:
             judge_provider = get_provider()
             print(f"judge   : {judge_provider.name}/{judge_provider.model}")
 
+        generation_config = {
+            **retrieval_config,
+            "llm": settings.llm.model_dump(),
+            "resolved_model": settings.llm.resolved_model,
+            "trust": settings.trust.model_dump(),
+            "judge": args.judge,
+        }
+        generation_ckpt = Checkpoint("generation", config_key(generation_config))
+        completed = generation_ckpt.load_answers() if args.resume else {}
+        if not args.resume:
+            generation_ckpt.reset_answers()
+
         print(
             f"running end-to-end generation over {len(gold)} questions ...", flush=True
         )
+        if completed:
+            print(
+                f"    reusing {len(completed)} answers from checkpoint, "
+                f"{len(gold) - len(completed)} to go",
+                flush=True,
+            )
         done = 0
 
         def progress(_question, _report) -> None:
@@ -378,7 +424,13 @@ async def run(args: argparse.Namespace) -> int:
                 print(f"    {done}/{len(gold)}", flush=True)
 
         generation = await run_generation(
-            gold, corpus, backends, judge_provider=judge_provider, progress=progress
+            gold,
+            corpus,
+            backends,
+            judge_provider=judge_provider,
+            progress=progress,
+            completed=completed,
+            on_score=generation_ckpt.append_answer,
         )
         block = render_generation(generation, judged=args.judge)
         print("\n" + block + "\n")

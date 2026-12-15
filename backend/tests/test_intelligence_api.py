@@ -13,6 +13,7 @@ import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 
 from app.api.v1 import insights as insights_api
@@ -453,7 +454,7 @@ def _patch_chat(monkeypatch, retrieval, provider):
 
 
 class TestChatTrust:
-    async def test_claims_answer_id_and_snapshot_round_trip(self, client, docs, monkeypatch):
+    async def test_claims_answer_id_and_snapshot_round_trip(self, client, app, docs, monkeypatch):
         chunk = _sc("new_c0", NEW_C0)
         provider = ScriptedProvider(
             "Full pension needs a minimum of 15 years of qualifying service. [1]"
@@ -467,15 +468,17 @@ class TestChatTrust:
         assert body["claim_summary"]["support_ratio"] == 1.0
         answer_id = body["answer_id"]
 
-        # Private until shared.
-        assert (await client.get(f"/api/v1/answers/{answer_id}")).status_code == 404
+        # Private until shared: a visitor who is not logged in cannot open it.
+        visitor = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+        assert (await visitor.get(f"/api/v1/answers/{answer_id}")).status_code == 404
         owner = (await client.get(f"/api/v1/answers/{answer_id}", headers=H)).json()
         assert owner["evidence"]["status"] == "intact"
 
         assert (
             await client.post(f"/api/v1/answers/{answer_id}/share", headers=H)
         ).status_code == 200
-        public = (await client.get(f"/api/v1/answers/{answer_id}")).json()
+        public = (await visitor.get(f"/api/v1/answers/{answer_id}")).json()
+        await visitor.aclose()
         assert public["evidence"]["snapshot_untampered"] is True
         assert "text_hash" not in public["citations"][0]
 

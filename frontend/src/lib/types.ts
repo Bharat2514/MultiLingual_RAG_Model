@@ -309,3 +309,26 @@ export interface ChatMessage {
   /** The user's vote on this answer, once given. */
   rating?: 1 | -1;
 }
+
+// --- accounts ----------------------------------------------------------------
+
+export interface User {
+  user_id: string;
+  email: string;
+  display_name: string | null;
+}
+
+/** A workspace is a separate set of documents within one account. */
+export interface Workspace {
+  session_id: string;
+  label: string | null;
+  document_count: number;
+  last_seen_at: string | null;
+}
+
+export interface MeResponse {
+  request_id: string;
+  user: User;
+  /** Most recently used first. */
+  workspaces: Workspace[];
+}

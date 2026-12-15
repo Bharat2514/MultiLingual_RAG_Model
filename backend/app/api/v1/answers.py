@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import SESSION_ID_HEADER, get_session_id
+from app.api.deps import get_optional_user, get_session_id
 from app.core.context import get_request_id
 from app.core.errors import AnswerNotFoundError
+from app.db.models import AnswerSnapshot, User
 from app.db.session import get_db
+from app.services import auth as auth_service
 from app.services.answers import get_snapshot, verify_evidence
 
 router = APIRouter(prefix="/answers", tags=["answers"])
@@ -18,10 +20,14 @@ router = APIRouter(prefix="/answers", tags=["answers"])
 async def read_answer(
     answer_id: str,
     db: AsyncSession = Depends(get_db),
-    x_session_id: str | None = Header(default=None, alias=SESSION_ID_HEADER),
+    user: User | None = Depends(get_optional_user),
 ) -> dict:
-    """Readable by its owner, or by anyone once shared — the id is the capability."""
-    snapshot = await get_snapshot(db, answer_id, (x_session_id or "").strip() or None)
+    """Readable by its owner, or by anyone once shared — the id is the capability.
+
+    No login needed: a shared link must open for anyone. The account that owns
+    the answer's workspace can also read it unshared, from any workspace.
+    """
+    snapshot = await get_snapshot(db, answer_id, await _owner_scope(db, user, answer_id))
     return {
         "request_id": get_request_id(),
         "answer_id": snapshot.answer_id,
@@ -36,6 +42,17 @@ async def read_answer(
         "shared": snapshot.shared,
         "evidence": await verify_evidence(db, snapshot),
     }
+
+
+async def _owner_scope(db: AsyncSession, user: User | None, answer_id: str) -> str | None:
+    """The answer's workspace if the caller's account owns it, else None."""
+    if user is None:
+        return None
+    snapshot = await db.get(AnswerSnapshot, answer_id)
+    if snapshot is None:
+        return None
+    owned = await auth_service.owned_workspace(db, user, snapshot.session_id)
+    return snapshot.session_id if owned is not None else None
 
 
 async def _owned(db: AsyncSession, answer_id: str, session_id: str):

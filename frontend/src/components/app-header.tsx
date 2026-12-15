@@ -1,7 +1,9 @@
 "use client";
 
-import { Languages, Moon, RefreshCw, Sun } from "lucide-react";
+import { Languages, LogOut, Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/primitives";
+import { WorkspaceSwitcher } from "@/components/workspace-switcher";
+import { useAuth } from "@/lib/auth";
 import { setTheme, useTheme } from "@/lib/theme";
 
 function ThemeToggle() {
@@ -21,13 +23,10 @@ function ThemeToggle() {
   );
 }
 
-export function AppHeader({
-  sessionId,
-  onNewSession,
-}: {
-  sessionId: string;
-  onNewSession: () => void;
-}) {
+export function AppHeader({ onWorkspaceChange }: { onWorkspaceChange: () => void }) {
+  const auth = useAuth();
+  const who = auth.user?.display_name || auth.user?.email || "";
+
   return (
     <header className="flex items-center gap-3 border-b border-border bg-surface/80 px-4 py-3 backdrop-blur">
       <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent text-white">
@@ -42,22 +41,26 @@ export function AppHeader({
       </div>
 
       <div className="ml-auto flex items-center gap-1">
+        <WorkspaceSwitcher onChange={onWorkspaceChange} />
         <span
-          className="hidden font-mono text-[11px] text-ink-faint sm:inline"
-          title="Your workspace. Documents are scoped to this key."
+          className="hidden max-w-[180px] truncate px-1 text-[12px] text-ink-muted md:inline"
+          title={auth.user?.email}
         >
-          {sessionId.slice(0, 13)}…
+          {who}
         </span>
+        <ThemeToggle />
         <Button
           variant="ghost"
           size="icon"
-          onClick={onNewSession}
-          title="Start a new workspace — your documents stay, but this session no longer sees them"
-          aria-label="Start a new workspace"
+          onClick={() => {
+            onWorkspaceChange();
+            void auth.logout();
+          }}
+          title="Log out"
+          aria-label="Log out"
         >
-          <RefreshCw className="h-4 w-4" />
+          <LogOut className="h-4 w-4" />
         </Button>
-        <ThemeToggle />
       </div>
     </header>
   );

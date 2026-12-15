@@ -20,7 +20,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
 from app.api.v1.router import api_router
-from app.core.config import settings
+from app.core.config import DEFAULT_DEV_SECRET, settings
 from app.core.context import get_request_id
 from app.core.errors import ErrorCode, PolyDocError
 from app.core.logging import configure_logging, get_logger
@@ -106,8 +106,32 @@ def _error_response(
     )
 
 
+def _jsonable_errors(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Pydantic puts the raised exception object in `ctx` when a custom
+    validator fails; it is not JSON-serialisable, so render it as text."""
+    cleaned = []
+    for error in errors:
+        error = dict(error)
+        if "ctx" in error:
+            error["ctx"] = {k: str(v) for k, v in error["ctx"].items()}
+        cleaned.append(error)
+    return cleaned
+
+
+def _check_auth_secret() -> None:
+    """Refuse to serve production traffic with the public default secret:
+    anyone could sign a login token for any user with it."""
+    secret = settings.app.session_secret
+    if settings.app.is_production and (secret == DEFAULT_DEV_SECRET or len(secret) < 32):
+        raise RuntimeError(
+            "APP__SESSION_SECRET must be set to a random value of at least 32 characters "
+            "in production (e.g. `python -c 'import secrets; print(secrets.token_urlsafe(48))'`)."
+        )
+
+
 def create_app() -> FastAPI:
     configure_logging()
+    _check_auth_secret()
 
     app = FastAPI(
         title=f"{settings.app.name} API",
@@ -153,7 +177,7 @@ def create_app() -> FastAPI:
             422,
             str(ErrorCode.VALIDATION_ERROR),
             "Request validation failed.",
-            {"errors": exc.errors()[:10]},
+            {"errors": _jsonable_errors(exc.errors()[:10])},
         )
 
     @app.exception_handler(StarletteHTTPException)

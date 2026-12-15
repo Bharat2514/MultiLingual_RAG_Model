@@ -21,6 +21,7 @@ from app.db.models import (  # noqa: F401 - imported for metadata registration
     QueryLog,
     Session,
     User,
+    UserCredential,
 )
 from app.db.session import async_engine
 

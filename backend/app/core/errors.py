@@ -32,6 +32,8 @@ class ErrorCode(StrEnum):
     METHOD_NOT_ALLOWED = "METHOD_NOT_ALLOWED"
     UNAUTHORIZED = "UNAUTHORIZED"
     FORBIDDEN = "FORBIDDEN"
+    EMAIL_TAKEN = "EMAIL_TAKEN"
+    INVALID_CREDENTIALS = "INVALID_CREDENTIALS"
     INVALID_MODEL_OUTPUT = "INVALID_MODEL_OUTPUT"
     UNSUPPORTED_OPERATION = "UNSUPPORTED_OPERATION"
     ANSWER_NOT_FOUND = "ANSWER_NOT_FOUND"
@@ -132,6 +134,18 @@ class ForbiddenError(PolyDocError):
     code = ErrorCode.FORBIDDEN
     status_code = 403
     message = "You do not have access to this resource."
+
+
+class EmailTakenError(PolyDocError):
+    code = ErrorCode.EMAIL_TAKEN
+    status_code = 409
+    message = "An account with this email already exists."
+
+
+class InvalidCredentialsError(PolyDocError):
+    code = ErrorCode.INVALID_CREDENTIALS
+    status_code = 401
+    message = "Incorrect email or password."
 
 
 class RateLimitedError(PolyDocError):

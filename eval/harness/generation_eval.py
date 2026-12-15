@@ -175,12 +175,23 @@ async def run_generation(
     *,
     judge_provider=None,
     progress=None,
+    completed: dict[str, AnswerScore] | None = None,
+    on_score=None,
 ) -> GenerationReport:
+    """Answer every question; `completed` holds answers from a resumed run,
+    which are reused as-is, and `on_score` sees each newly produced answer."""
     service = ChatService(retrieval=backends.service(rerank=True))
     scope = SearchFilter(session_id=corpus.session_id)
     report = GenerationReport()
+    completed = completed or {}
 
     for question in gold:
+        if question.id in completed:
+            report.scores.append(completed[question.id])
+            if progress:
+                progress(question, report)
+            continue
+
         started = time.perf_counter()
         try:
             result = await service.answer(
@@ -191,6 +202,8 @@ async def run_generation(
             )
         except LLMUnavailableError as exc:
             report.scores.append(_error_score(question, exc, started))
+            if on_score:
+                on_score(report.scores[-1])
             if progress:
                 progress(question, report)
             continue
@@ -223,6 +236,8 @@ async def run_generation(
             )
 
         report.scores.append(score)
+        if on_score:
+            on_score(score)
         if progress:
             progress(question, report)
 

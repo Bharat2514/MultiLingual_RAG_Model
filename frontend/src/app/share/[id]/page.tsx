@@ -7,7 +7,6 @@ import { Answer, CitationList } from "@/components/answer";
 import { ClaimCheck } from "@/components/claim-check";
 import { Badge, Card, Spinner } from "@/components/ui/primitives";
 import { api, PolyDocError } from "@/lib/api";
-import { useSessionId } from "@/lib/session";
 import type { ChatResponse, SharedAnswer } from "@/lib/types";
 import { languageLabel } from "@/lib/utils";
 
@@ -41,22 +40,22 @@ const EVIDENCE = {
  */
 export default function SharedAnswerPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  const sessionId = useSessionId();
   const [answer, setAnswer] = React.useState<SharedAnswer | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [active, setActive] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     let live = true;
-    // The owner's session can read an unshared snapshot; anyone can read a shared one.
+    // Anyone can read a shared answer; the owner's login cookie also opens an
+    // unshared one. No login is required on this page.
     api
-      .getSharedAnswer(id, sessionId || undefined)
+      .getSharedAnswer(id)
       .then((a) => live && setAnswer(a))
       .catch((cause) => live && setError(cause instanceof PolyDocError ? cause.message : "Could not load this answer."));
     return () => {
       live = false;
     };
-  }, [id, sessionId]);
+  }, [id]);
 
   const evidence = answer ? EVIDENCE[answer.evidence.status] : null;
   const Icon = evidence?.icon ?? ShieldQuestion;

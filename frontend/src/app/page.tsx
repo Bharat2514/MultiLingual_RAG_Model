@@ -1,29 +1,49 @@
 "use client";
 
 import * as React from "react";
+import { useRouter } from "next/navigation";
 import { AppHeader } from "@/components/app-header";
 import { ChatPanel } from "@/components/chat-panel";
 import { DocumentPanel } from "@/components/document-panel";
 import { ToolsPanel } from "@/components/tools-panel";
-import { resetSessionId, useSessionId } from "@/lib/session";
+import { Spinner } from "@/components/ui/primitives";
+import { useAuth } from "@/lib/auth";
 import { useChat } from "@/lib/use-chat";
 import { useDocuments } from "@/lib/use-documents";
 
 export default function Home() {
-  // Empty during SSR — the hooks below stay idle until the client supplies it.
-  const sessionId = useSessionId();
+  const auth = useAuth();
+  const router = useRouter();
+  // The open workspace. Empty until the login is resolved, which keeps the
+  // hooks below idle; the server checks it belongs to this account.
+  const sessionId = auth.status === "authenticated" ? auth.workspaceId : "";
   const docs = useDocuments(sessionId);
   const chat = useChat(sessionId);
   const [view, setView] = React.useState<"ask" | "tools">("ask");
 
-  const startNewSession = React.useCallback(() => {
-    chat.clear();
-    resetSessionId();
-  }, [chat]);
+  React.useEffect(() => {
+    if (auth.status === "anonymous") router.replace("/login");
+  }, [auth.status, router]);
+
+  // Keep the per-workspace document counts in the switcher current.
+  const { refresh, status } = auth;
+  const documentCount = docs.documents.length;
+  React.useEffect(() => {
+    if (status === "authenticated") refresh().catch(() => {});
+  }, [documentCount, status, refresh]);
+
+  if (auth.status !== "authenticated") {
+    return (
+      <div className="flex h-dvh items-center justify-center bg-canvas">
+        <Spinner className="h-5 w-5 text-ink-faint" />
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-dvh flex-col bg-canvas">
-      <AppHeader sessionId={sessionId} onNewSession={startNewSession} />
+      {/* A conversation belongs to the workspace it was asked in. */}
+      <AppHeader onWorkspaceChange={chat.clear} />
 
       <main className="grid min-h-0 flex-1 gap-3 p-3 lg:grid-cols-[minmax(280px,340px)_1fr]">
         {/* On narrow screens the document panel sits above the chat and scrolls

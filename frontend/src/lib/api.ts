@@ -11,6 +11,7 @@ import type {
   DocumentSummary,
   EligibilityResult,
   FaqItem,
+  MeResponse,
   Highlights,
   SecurityReport,
   SharedAnswer,
@@ -18,10 +19,21 @@ import type {
   TimelineItem,
   TranslationPage,
   UploadResponse,
+  Workspace,
 } from "./types";
 
 const BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
+
+/** Fired on any 401 so the auth layer can drop the user back to the login
+ *  page, whichever component's request found the login had expired. */
+export const UNAUTHORIZED_EVENT = "polydoc:unauthorized";
+
+function notifyIfUnauthorized(response: Response): void {
+  if (response.status === 401 && typeof window !== "undefined") {
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+  }
+}
 
 export class PolyDocError extends Error {
   readonly code: string;
@@ -40,6 +52,7 @@ export class PolyDocError extends Error {
 /** Turn any failure — HTTP, network, or malformed body — into a PolyDocError so
  *  the UI has exactly one error shape to render (FR-30). */
 async function toError(response: Response): Promise<PolyDocError> {
+  notifyIfUnauthorized(response);
   let payload: { error?: ApiError } | null = null;
   try {
     payload = await response.json();
@@ -60,7 +73,10 @@ async function toError(response: Response): Promise<PolyDocError> {
 async function requestBlob(path: string, sessionId: string): Promise<Blob> {
   let response: Response;
   try {
-    response = await fetch(`${BASE_URL}${path}`, { headers: { "X-Session-ID": sessionId } });
+    response = await fetch(`${BASE_URL}${path}`, {
+      headers: { "X-Session-ID": sessionId },
+      credentials: "include",
+    });
   } catch {
     throw new PolyDocError({ code: "NETWORK", message: "Could not reach the API." }, 0);
   }
@@ -85,7 +101,10 @@ async function request<T>(
   try {
     response = await fetch(`${BASE_URL}${path}`, {
       ...init,
-      headers: { "X-Session-ID": sessionId, ...(init.headers ?? {}) },
+      // The login cookie is httpOnly: page scripts never see it, the browser
+      // attaches it. `include` is needed because the API is on another port.
+      credentials: "include",
+      headers: { ...(sessionId ? { "X-Session-ID": sessionId } : {}), ...(init.headers ?? {}) },
     });
   } catch (cause) {
     throw new PolyDocError(
@@ -101,11 +120,43 @@ async function request<T>(
   }
 
   if (!response.ok) throw await toError(response);
+  if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
 export const api = {
   baseUrl: BASE_URL,
+
+  // --- accounts --------------------------------------------------------------
+  // No workspace header: these act on the account, not a workspace.
+
+  signup(email: string, password: string, displayName?: string) {
+    return request<MeResponse>(
+      "/auth/signup",
+      "",
+      json({ email, password, display_name: displayName || null }),
+    );
+  },
+
+  login(email: string, password: string) {
+    return request<MeResponse>("/auth/login", "", json({ email, password }));
+  },
+
+  logout() {
+    return request<void>("/auth/logout", "", { method: "POST" });
+  },
+
+  me(signal?: AbortSignal) {
+    return request<MeResponse>("/auth/me", "", { signal });
+  },
+
+  claimWorkspace(sessionId: string) {
+    return request<Workspace>("/auth/workspaces/claim", "", json({ session_id: sessionId }));
+  },
+
+  createWorkspace(label?: string) {
+    return request<Workspace>("/auth/workspaces", "", json({ label: label || null }));
+  },
 
   listDocuments(sessionId: string, signal?: AbortSignal) {
     return request<{ documents: DocumentSummary[]; total: number }>(
@@ -163,12 +214,11 @@ export const api = {
     return request<{ shared: boolean }>(`/answers/${answerId}/share`, sessionId, { method: "POST" });
   },
 
-  async getSharedAnswer(answerId: string, sessionId?: string): Promise<SharedAnswer> {
+  /** Open to anyone when shared; the login cookie lets the owner read it unshared. */
+  async getSharedAnswer(answerId: string): Promise<SharedAnswer> {
     let response: Response;
     try {
-      response = await fetch(`${BASE_URL}/answers/${answerId}`, {
-        headers: sessionId ? { "X-Session-ID": sessionId } : {},
-      });
+      response = await fetch(`${BASE_URL}/answers/${answerId}`, { credentials: "include" });
     } catch {
       throw new PolyDocError({ code: "NETWORK", message: "Could not reach the API." }, 0);
     }
@@ -316,6 +366,7 @@ export async function streamChat(
   try {
     response = await fetch(`${BASE_URL}/chat`, {
       method: "POST",
+      credentials: "include",
       headers: {
         "Content-Type": "application/json",
         "X-Session-ID": sessionId,

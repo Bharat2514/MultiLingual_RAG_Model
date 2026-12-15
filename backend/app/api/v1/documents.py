@@ -6,12 +6,12 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, UploadFile, statu
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_session_id
+from app.api.deps import get_current_user, get_session_id
 from app.core.config import settings
 from app.core.context import get_request_id
 from app.core.errors import PolyDocError
 from app.core.logging import get_logger
-from app.db.models import Document, DocumentStatus
+from app.db.models import Document, DocumentStatus, User
 from app.db.session import get_db
 from app.ingestion.storage import build_key, get_object_store
 from app.ingestion.validation import validate_upload
@@ -61,6 +61,7 @@ async def upload_documents(
     background: BackgroundTasks,
     files: list[UploadFile] = File(..., description="PDF or DOCX files"),
     session_id: str = Depends(get_session_id),
+    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> UploadResponse:
     """Accept files, persist them, and queue ingestion.
@@ -113,6 +114,7 @@ async def upload_documents(
         document = await doc_service.create_document(
             db,
             session_id=session_id,
+            user_id=user.user_id,
             filename=validated.filename,
             mime_type=validated.mime_type,
             storage_key="",  # set below, once we know the doc_id
